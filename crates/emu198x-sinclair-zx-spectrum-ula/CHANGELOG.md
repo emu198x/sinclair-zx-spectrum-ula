@@ -7,6 +7,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.3.1](https://github.com/emu198x/sinclair-zx-spectrum-ula/compare/emu198x-sinclair-zx-spectrum-ula-v0.3.0...emu198x-sinclair-zx-spectrum-ula-v0.3.1) - 2026-11-30
+
+### Fixed
+
+- *(ula)* require board timing after snapshot restore
+- *(timex)* clock both shifters on narrow hi-res output
+
 ## [0.3.0](https://github.com/emu198x/sinclair-zx-spectrum-ula/compare/emu198x-sinclair-zx-spectrum-ula-v0.2.1...emu198x-sinclair-zx-spectrum-ula-v0.3.0) - 2026-11-03
 
 ### Fixed
