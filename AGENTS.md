@@ -32,6 +32,13 @@ argument, not in this repository.
 - Hardware facts cite the published source by name: title, publisher or author,
   year, and page or section. Never cite a path into the private reference
   library, and never another emulator's code.
+- Record a hardware finding beside the code it describes. Unresolved: an issue
+  on `emu198x/emu198x` with this repository's `chip:` label, and a line under
+  Uncertainties in the README that links it. Settled: the test that pins it,
+  with the published source in its header; where sources disagree, a README
+  line saying which one the crate follows. Too long for either: a file in
+  `notes/`, linked from the README. A finding that changes how the emulator is
+  built is a decision, recorded in `emu198x/emu198x`'s `decisions/`.
 - Land work through pull requests, rebase-merged. Every commit subject and PR
   title is a conventional commit; `feat`, `fix`, `perf` and `revert` earn a release.
 - A change to the public API is a change for every machine that uses it. Say what
