@@ -404,21 +404,62 @@ pub struct UlaEngine {
     config: Option<&'static UlaConfig>,
 }
 
-/// Sinclair VRAM reads at counter phases 8, 10, 12 and 14.
-/// Smith chapter 14 p.132 gates DataLatch with C3; SpecIde's ULA and
-/// zx_ula's address multiplexer independently place the same four fetches.
-/// Configurations retaining the older phase translate their table index.
-pub const MEM_TABLE: [bool; 16] = [
-    true, true, true, true, true, true, true, true, false, true, false, true, false, true, false,
-    true,
-];
+/// Video memory reads over one 16-pixel fetch cycle, indexed by the
+/// horizontal counter bits `C3..C0`. `false` marks a phase at which the
+/// engine reads a byte; `true` means no read.
+///
+/// The counter advances on the falling edge of `CLK7`, so each phase is a
+/// `CLK7`-low half followed by a `CLK7`-high half (Chris Smith, *The ZX
+/// Spectrum ULA*, ch. 10, p. 91). From the same book:
+///
+/// - `/VidCASPulse = /(C0 + CLK7)` (ch. 13, p. 125): `/CAS` falls halfway
+///   through a phase with `C0` low, and stays low until the end of the next.
+/// - `VidC3 = /Border . C3` (ch. 14, p. 132) lets pulses through only while
+///   `C3` is high, which leaves four: A, B, C and D.
+/// - `C1` low selects A and C, the bitmap bytes; `C1` high selects B and D,
+///   the attribute bytes (ch. 13, pp. 125-126).
+/// - `DataLatch` and `AttrLatch` open in the first half of the following
+///   phase, with `C0` high and `CLK7` low (ch. 14, pp. 132-133).
+///
+/// The engine has one step per phase and reads when `/CAS` falls, so its
+/// reads are at phases 8, 10, 12 and 14. The latches take those bytes at
+/// 9, 11, 13 and 15.
+pub const MEM_TABLE: [bool; 16] = no_read_from_counter_bits();
 
-/// Sinclair display-bus exposure: C3 high, bitmap/attribute pairs in
-/// phases 8..15. The bus is pulled high outside the fetch window.
-pub const IDLE_TABLE: [bool; 16] = [
-    true, true, true, true, true, true, true, true, false, false, false, false, false, false,
-    false, false,
-];
+/// `!(C3 . /C0)` over one 16-pixel cycle: high where no `/CAS` pulse starts.
+const fn no_read_from_counter_bits() -> [bool; 16] {
+    let mut table = [true; 16];
+    let mut count = 0usize;
+    while count < 16 {
+        let c0 = count & 1 == 1;
+        let c3 = (count >> 3) & 1 == 1;
+        table[count] = !(c3 && !c0);
+        count += 1;
+    }
+    table
+}
+
+/// Phases at which the ULA leaves the display data bus alone, so it floats
+/// high. Indexed like [`MEM_TABLE`]; `false` throughout the fetch window.
+///
+/// Every video `/RAS` and `/CAS` pulse is gated by `VidC3`, so inside the
+/// display area the fetch window is the half of the cycle with `C3` high
+/// (Smith, ch. 13, pp. 125-126; ch. 14, p. 132). The address bus is enabled
+/// one phase earlier, to set up the row address (ch. 15, p. 143), but no
+/// memory is strobed then and the data bus is still idle.
+pub const IDLE_TABLE: [bool; 16] = idle_from_counter_bits();
+
+/// `/C3` over one 16-pixel cycle.
+const fn idle_from_counter_bits() -> [bool; 16] {
+    let mut table = [true; 16];
+    let mut count = 0usize;
+    while count < 16 {
+        let c3 = (count >> 3) & 1 == 1;
+        table[count] = !c3;
+        count += 1;
+    }
+    table
+}
 
 /// Scan lines that carry contention — the display lines.
 pub const CONTENDED_LINES: u16 = 192;
@@ -660,16 +701,46 @@ impl UlaEngine {
         }
     }
 
-    /// Compute bitmap VRAM address for the given scanline.
+    /// Offset into screen memory of the first bitmap byte of display line
+    /// `scan` (0-191).
+    ///
+    /// The vertical counter drives the address lines as follows (Chris
+    /// Smith, *The ZX Spectrum ULA*, ch. 15, fig. 15-5, p. 142):
+    ///
+    /// ```text
+    /// A12 A11 A10 A9 A8 A7 A6 A5 A4 A3 A2 A1 A0
+    /// V7  V6  V2  V1 V0 V5 V4 V3 C7 C6 C5 C4 C3
+    /// ```
+    ///
+    /// `C7..C3` is the column, zero here. `V2..V0` sit at `A10..A8` so that
+    /// software can step down a line by adding 256 (p. 141).
     #[inline]
     pub fn compute_data_addr(scan: u16) -> u16 {
-        ((scan & 0x38) << 2) | ((scan & 0x07) << 8) | ((scan & 0xC0) << 5)
+        let v7_v6 = (scan >> 6) & 0b11;
+        let v5_v3 = (scan >> 3) & 0b111;
+        let v2_v0 = scan & 0b111;
+        (v7_v6 << 11) | (v2_v0 << 8) | (v5_v3 << 5)
     }
 
-    /// Compute attribute VRAM address for the given scanline.
+    /// Offset into screen memory of the first attribute byte for display
+    /// line `scan` (0-191).
+    ///
+    /// The vertical counter drives the address lines as follows (Chris
+    /// Smith, *The ZX Spectrum ULA*, ch. 15, fig. 15-2, p. 140):
+    ///
+    /// ```text
+    /// A12 A11 A10 A9 A8 A7 A6 A5 A4 A3 A2 A1 A0
+    /// 1   1   0   V7 V6 V5 V4 V3 C7 C6 C5 C4 C3
+    /// ```
+    ///
+    /// The fixed top bits place the attributes at `$1800`, after the 6,144
+    /// bitmap bytes. `V2..V0` are absent because one attribute covers eight
+    /// lines. `A6..A0` match the bitmap address, so both bytes share a DRAM
+    /// row and one `/RAS` pulse (pp. 137, 141).
     #[inline]
     pub fn compute_attr_addr(scan: u16) -> u16 {
-        0x1800 | ((scan & 0xF8) << 2)
+        let v7_v3 = (scan >> 3) & 0b1_1111;
+        (0b110 << 10) | (v7_v3 << 5)
     }
 
     // TS2068 Technical Manual §5.2.3: even character columns come from
@@ -1533,6 +1604,70 @@ mod engine_paths {
     fn tick_until(e: &mut UlaEngine, mem: &dyn MemoryBus, fb: &mut [u8], pixel: u16) {
         while e.pixel != pixel {
             e.tick_rendering(mem, fb, None);
+        }
+    }
+
+    /// Smith, ch. 13, pp. 125-126: four `/CAS` pulses start while `C3` is
+    /// high, alternating bitmap (`C1` low) and attribute (`C1` high).
+    #[test]
+    fn mem_table_reads_bitmap_and_attribute_twice_in_the_c3_high_half() {
+        let reads: Vec<usize> = (0..16).filter(|&p| !MEM_TABLE[p]).collect();
+        assert_eq!(reads, [8, 10, 12, 14]);
+        let attribute: Vec<bool> = reads.iter().map(|p| p & 0x02 != 0).collect();
+        assert_eq!(attribute, [false, true, false, true]);
+    }
+
+    /// Smith, ch. 14, p. 132: `VidC3` confines the fetch to `C3` high.
+    #[test]
+    fn idle_table_is_busy_only_while_c3_is_high() {
+        for (phase, &idle) in IDLE_TABLE.iter().enumerate() {
+            assert_eq!(idle, phase < 8, "phase {phase}");
+        }
+    }
+
+    /// Worked by hand from Smith, ch. 15, fig. 15-5, p. 142.
+    #[test]
+    fn bitmap_addresses_follow_the_vertical_counter_bits() {
+        for (scan, offset) in [
+            (0, 0x0000),
+            (1, 0x0100),   // V0 -> A8
+            (7, 0x0700),   // V2..V0 -> A10..A8
+            (8, 0x0020),   // V3 -> A5
+            (63, 0x07E0),  // V5..V0
+            (64, 0x0800),  // V6 -> A11
+            (128, 0x1000), // V7 -> A12
+            (191, 0x17E0), // V7, V5..V0: the last row of the bitmap
+        ] {
+            assert_eq!(UlaEngine::compute_data_addr(scan), offset, "line {scan}");
+        }
+    }
+
+    /// Worked by hand from Smith, ch. 15, fig. 15-2, p. 140.
+    #[test]
+    fn attribute_addresses_follow_the_vertical_counter_bits() {
+        for (scan, offset) in [
+            (0, 0x1800),
+            (1, 0x1800),
+            (7, 0x1800),
+            (8, 0x1820),   // V3 -> A5
+            (64, 0x1900),  // V6 -> A8
+            (128, 0x1A00), // V7 -> A9
+            (191, 0x1AE0), // row 23
+        ] {
+            assert_eq!(UlaEngine::compute_attr_addr(scan), offset, "line {scan}");
+        }
+    }
+
+    /// Smith, ch. 15, pp. 137 and 141: a bitmap byte and its attribute share
+    /// the seven-bit DRAM row address, `A6..A0`.
+    #[test]
+    fn bitmap_and_attribute_share_a_dram_row_on_every_line() {
+        for scan in 0..192 {
+            assert_eq!(
+                UlaEngine::compute_data_addr(scan) & 0x7F,
+                UlaEngine::compute_attr_addr(scan) & 0x7F,
+                "line {scan}"
+            );
         }
     }
 
