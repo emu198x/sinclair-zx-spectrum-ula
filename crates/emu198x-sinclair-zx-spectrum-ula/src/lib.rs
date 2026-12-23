@@ -950,7 +950,8 @@ impl UlaEngine {
         } else if self.scan < cfg.vsync_end {
             -1
         } else {
-            (self.scan as i32) - cfg.vsync_end as i32
+            // The top border ends at the screen, however few lines it has.
+            self.scan as i32 - cfg.lines_per_frame as i32 + 48
         };
 
         let fw = self.fb_width as i32;
@@ -2313,6 +2314,31 @@ mod engine_paths {
         let mut e = UlaEngine::new(&CONFIG_48K);
         e.tick_rendering(&mem, &mut fb, None);
         assert_eq!((e.scan, e.pixel), (0, 1));
+    }
+
+    /// The TS2068 has 32 lines of top border where the others have 48, so
+    /// its picture is shorter but still in one piece.
+    #[test]
+    fn the_top_border_meets_the_screen_on_every_machine() {
+        let mem = Ram::with(&[]);
+        for (config, rows) in [
+            (&CONFIG_48K, 0..296),
+            (&CONFIG_128K, 0..296),
+            (&CONFIG_PLUS2A, 0..296),
+            (&CONFIG_PENTAGON, 0..296),
+            (&CONFIG_TIMEX_PAL, 0..296),
+            (&CONFIG_TS2068, 16..272),
+        ] {
+            let mut fb = standard_fb();
+            let mut e = UlaEngine::new(config);
+            for _ in 0..usize::from(config.pixels_per_line) * usize::from(config.lines_per_frame) {
+                e.tick_rendering(&mem, &mut fb, None);
+            }
+            let drawn: Vec<usize> = (0..SCREEN_HEIGHT)
+                .filter(|row| fb[row * SCREEN_WIDTH] != UNTOUCHED)
+                .collect();
+            assert_eq!(drawn, rows.collect::<Vec<_>>());
+        }
     }
 
     #[test]
