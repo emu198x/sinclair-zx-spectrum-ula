@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.3.3](https://github.com/emu198x/sinclair-zx-spectrum-ula/compare/emu198x-sinclair-zx-spectrum-ula-v0.3.2...emu198x-sinclair-zx-spectrum-ula-v0.3.3) - 2026-12-23
+
+### Fixed
+
+- *(spectrum-ula)* keep the TS2068's top border next to its screen
+
 ## [0.3.2](https://github.com/emu198x/sinclair-zx-spectrum-ula/compare/emu198x-sinclair-zx-spectrum-ula-v0.3.1...emu198x-sinclair-zx-spectrum-ula-v0.3.2) - 2026-12-23
 
 ### Fixed
