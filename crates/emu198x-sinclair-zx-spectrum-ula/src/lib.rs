@@ -404,6 +404,97 @@ pub struct UlaEngine {
     config: Option<&'static UlaConfig>,
 }
 
+/// Saves an engine without its snow state, for chips that never snow.
+///
+/// Engine 0.3 added `snow_mode`, `snow_row` and `snow_was_armed` to the
+/// saved form. A chip that always passes `snow: None` to
+/// [`UlaEngine::tick_rendering`] leaves them at zero, so it can keep the
+/// shorter form that engine 0.2 wrote, and its older saves still load:
+///
+/// ```
+/// use emu198x_sinclair_zx_spectrum_ula::{UlaEngine, without_snow};
+///
+/// #[derive(serde::Serialize, serde::Deserialize)]
+/// struct GateArray {
+///     #[serde(with = "without_snow")]
+///     engine: UlaEngine,
+/// }
+/// ```
+pub mod without_snow {
+    use super::{EngineWithoutSnow, UlaEngine};
+
+    /// Writes every saved field except the snow state.
+    ///
+    /// # Errors
+    ///
+    /// Returns the serializer's own error.
+    pub fn serialize<S: serde::Serializer>(engine: &UlaEngine, to: S) -> Result<S::Ok, S::Error> {
+        EngineWithoutSnow::serialize(engine, to)
+    }
+
+    /// Reads that form back, with no snow under way. As with any restored
+    /// engine, call [`UlaEngine::set_config`] before using it.
+    ///
+    /// # Errors
+    ///
+    /// Returns the deserializer's own error.
+    pub fn deserialize<'de, D: serde::Deserializer<'de>>(from: D) -> Result<UlaEngine, D::Error> {
+        EngineWithoutSnow::deserialize(from)
+    }
+}
+
+/// [`UlaEngine`]'s saved form without snow. Serde checks these fields
+/// against the engine's, so one added there has to be placed here too.
+#[derive(serde::Serialize, serde::Deserialize)]
+#[serde(remote = "UlaEngine")]
+struct EngineWithoutSnow {
+    pixel: u16,
+    scan: u16,
+    border: u8,
+    beeper: bool,
+    mic: bool,
+    flash_counter: u8,
+    flash_active: bool,
+    cpu_clock: bool,
+    z80_clock_high: bool,
+    int_active: bool,
+    bus_data: u8,
+    idle: bool,
+    data_reg: u8,
+    attr_reg: u8,
+    data_latch: u8,
+    attr_latch: u8,
+    data_latch_pending: u8,
+    attr_latch_pending: u8,
+    data_addr: u16,
+    attr_addr: u16,
+    video: bool,
+    border_active: bool,
+    border_aolatch: u8,
+    vid_en: bool,
+    mreq_t23: bool,
+    ioreq_tw3: bool,
+    z80_mreq_prev: bool,
+    z80_iorq_prev: bool,
+    z80_iorq_prev2: bool,
+    mcycle_fall: u8,
+    prev_fall_addr: u16,
+    fb_width: usize,
+    scld_mode: u8,
+    scld_hires_ink: u8,
+    data_reg2: u8,
+    data_latch2: u8,
+    data_latch_pending2: u8,
+    #[serde(skip)]
+    snow_mode: u8,
+    #[serde(skip)]
+    snow_row: u8,
+    #[serde(skip)]
+    snow_was_armed: bool,
+    #[serde(skip)]
+    config: Option<&'static UlaConfig>,
+}
+
 /// Video memory reads over one 16-pixel fetch cycle, indexed by the
 /// horizontal counter bits `C3..C0`. `false` marks a phase at which the
 /// engine reads a byte; `true` means no read.
@@ -1807,6 +1898,36 @@ mod engine_paths {
         assert!(same_timing(e.config(), &CONFIG_128K));
         e.tick_rendering(&mem, &mut fb, None);
         assert_eq!((e.pixel, e.scan), (448, 10));
+    }
+
+    /// A save in engine 0.2's layout: each of its 37 fields once, and none
+    /// after `data_latch_pending2`.
+    #[test]
+    fn without_snow_reads_the_saved_form_of_engine_0_2() {
+        use Field::{B, U};
+        let mut fields = vec![U(447), U(10), U(2), B(true), B(false), U(3)];
+        fields.extend([B(false), B(true), B(true), B(false), U(0xFF), B(true)]);
+        // data_reg to attr_addr
+        fields.extend([0x11, 0x22, 0x33, 0x44, 0xa5, 0x47, 0x0142, 0x1942].map(U));
+        fields.extend([B(true), B(false), U(2), B(true)]);
+        fields.extend([B(false), B(true), B(false), B(true), B(false)]);
+        // mcycle_fall to data_latch_pending2
+        fields.extend([2, 0xc123, SCREEN_WIDTH as u64, 6, 7, 0x55, 0x66, 0x3c].map(U));
+        assert_eq!(fields.len(), 37);
+        let de = serde::de::value::SeqDeserializer::<_, serde::de::value::Error>::new(
+            fields.into_iter(),
+        );
+        // This fails if a field is missing or left unread.
+        let e = without_snow::deserialize(de).expect("engine deserializes");
+
+        assert_eq!((e.data_reg, e.attr_reg), (0x11, 0x22));
+        assert_eq!((e.data_latch, e.attr_latch), (0x33, 0x44));
+        assert_eq!((e.data_addr, e.attr_addr), (0x0142, 0x1942));
+        assert_eq!((e.scld_mode, e.scld_hires_ink), (6, 7));
+        assert_eq!((e.data_reg2, e.data_latch2), (0x55, 0x66));
+        assert_eq!(e.data_latch_pending2, 0x3c);
+        assert_eq!((e.snow_mode, e.snow_row, e.snow_was_armed), (0, 0, false));
+        assert!(std::panic::catch_unwind(|| e.config()).is_err());
     }
 
     #[test]
