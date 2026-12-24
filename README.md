@@ -104,14 +104,13 @@ v18.
 
 Each row is a group of unit tests in the crate's
 [source](https://github.com/emu198x/sinclair-zx-spectrum-ula/blob/main/crates/emu198x-sinclair-zx-spectrum-ula/src/lib.rs).
-FUSE is an emulator, not a measurement of hardware. *Smith* is Chris Smith's
-*The ZX Spectrum ULA*.
+*Smith* is Chris Smith's *The ZX Spectrum ULA*.
 
 | Area | Checked against |
 |---|---|
-| Floating-bus byte | FUSE's `spectrum_unattached_port`, transcribed into the test and compared at every one of the 69,888 T-states of a 48K frame |
+| Floating-bus byte | Values worked out by hand from the fetch order in Smith, chapters 13 and 14. No hardware source was found for the T-state at which the first byte appears |
 | Border timing | Smith, chapter 14 p. 134, which the tests cite for the `/AOLatch` term |
-| Snow: which fetch is hit, and which row it reads | Smith, pp. 246 to 248, which the tests cite; odd-column snow and its duplication into even columns follow a 2022 to 2023 Spectrum Computing forum thread cited in a code comment |
+| Snow | Smith, pp. 246 to 248, for the mechanism and the wrong row. No hardware source was found for the exact ticks on which it happens |
 | Timex 64-column mode | Timex *TS2068 Technical Manual*, Table 3.2.2-1 and section 5.2.3 |
 | Interrupt pulse lengths, line and frame wrap, FLASH, hi-res and wide framebuffers, serialized state | Expected values in the tests. The tests name no outside source |
 
@@ -141,18 +140,15 @@ These are places where I don't know that the crate is right.
   colour output against board evidence.
   ([emu198x#2519](https://github.com/emu198x/emu198x/issues/2519))
 - **Timex mode-6 brightness.** The crate sets bright off, from the TS2068
-  manual's explicit statement. Fuse agrees on byte-column order and
-  complementary colours, but sets bright in its conversion table. This does
-  not claim analogue RGB calibration.
+  manual's explicit statement. This does not claim
+  analogue RGB calibration.
 - **Snow on the Amstrad 40077 and the Timex SCLD.** It is not known whether
   either shows a refresh or fetch artefact on its own hardware. The documented
   Ferranti snow mechanism alone does not establish the expected result for
   these chips.
   ([emu198x#2519](https://github.com/emu198x/emu198x/issues/2519))
-- **The +2A contention window is fitted.** `DELAY_TABLE_PLUS2A` is measured
-  against FUSE, not derived. No primary description of the Amstrad gate array's
-  clock-withholding window is held. Deriving the window from the hardware
-  remains open.
+- **`DELAY_TABLE_PLUS2A` is fitted.** It has no hardware source and no chip uses
+  it. It stays because it was published.
 - **Timex PAL timing.** Measurements of Sinclair ULA phases do not establish the
   SCLD's timing.
 - **TS2068 NTSC constants.** They come from Timex documentation, not from

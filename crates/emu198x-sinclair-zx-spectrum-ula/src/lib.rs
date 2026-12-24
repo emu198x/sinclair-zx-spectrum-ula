@@ -7,10 +7,8 @@
 //! `emu198x-bus-sinclair-zx-spectrum`, and the engine reads the screen
 //! through that crate's `MemoryBus`.
 //!
-//! Source references:
-//! - `knowledge/systems/spectrum/overview.md`
-//! - `knowledge/systems/spectrum/contention.md`
-//! - Adapted from `../Emu198x-Older/crates/common-sinclair-zx-spectrum/src/ula_engine.rs`
+//! The main source is Chris Smith's *The ZX Spectrum ULA*, cited by chapter or
+//! page where the code follows it. Numbers with no hardware source say so.
 //!
 //! Shared ULA rendering engine — the common display logic across all
 /// Spectrum ULA variants (Ferranti, Sinclair 7K, Amstrad 40077, etc.).
@@ -152,8 +150,8 @@ pub const CONFIG_128K: UlaConfig = UlaConfig {
 
 /// Grey +2 (Amstrad 40056): late interrupt phase, with a 36T pulse.
 /// Both edges precede the early Toastrack by one T-state (two ULA ticks).
-/// See `test-data/spectrum-grey-plus2-timing-validation.md` for hardware
-/// reports and the pinned SpecIde signal-level comparison.
+/// Published results from real machines show the difference; no source gives
+/// the edge positions themselves.
 pub const CONFIG_PLUS2: UlaConfig = UlaConfig {
     int_start_pixel: 3,
     int_end_pixel: 75,
@@ -332,9 +330,8 @@ pub struct UlaEngine {
     /// contention at `T1`, this one *cancels* it once a legitimate I/O
     /// cycle has been recognised.
     ///
-    /// Source: `zx_ula`, `fpga_version/rtl/ula.v` — `ioreqtw3 <= ioreq_n`
-    /// on `posedge CPUClk`, with `ioreq_n = a[0] | iorq_n`. Stored
-    /// active-high, so this field is the HDL register inverted.
+    /// It takes the ULA port request, `/IORQ` with A0 low, when the CPU
+    /// clock rises (Smith, ch. 18, pp. 196-198). True means active.
     pub ioreq_tw3: bool,
 
     pub z80_mreq_prev: bool,
@@ -344,21 +341,11 @@ pub struct UlaEngine {
     /// How many strobe-free falling half-cycles the current M-cycle has
     /// offered so far; 0 when this is not one of them.
     ///
-    /// FUSE's `C:n` is *one contention lookup then n T-states*, not a
-    /// duration, so an I/O M-cycle's lookup count differs by port class —
-    /// see `knowledge/decisions/io-contention-is-a-count-not-a-level.md`.
-    /// Expressing a count needs a position inside the M-cycle, and two
-    /// half-cycles of `/IORQ` history cannot supply one.
-    ///
     /// The falling half-cycles are the ones that matter: they are where the
-    /// Sinclair gate arms ([`Self::gate_arms_this_halfcycle`]), so they are
-    /// where FUSE's per-T-state lookups land. An M-cycle presents its
-    /// address with every strobe released, then drops `/MREQ` half a
-    /// T-state later — so a memory cycle offers exactly one strobe-free
-    /// falling edge and an I/O cycle, whose `/MREQ` never drops at all,
-    /// historically offered two before the old late `/IORQ` edge. With
-    /// corrected IORQ timing only the first is strobe-free; the answered
-    /// port's offset-1 lookup uses the first visible IORQ edge instead.
+    /// Sinclair gate arms ([`Self::gate_arms_this_halfcycle`]). An M-cycle
+    /// presents its address with every strobe released and drops its strobe
+    /// later, so it offers one strobe-free falling edge.
+    ///
     /// This counter remains for diagnostic traces, not contention gating.
     ///
     /// A new address restarts the count, which is what keeps an `Internal`
@@ -573,8 +560,8 @@ pub const CONTENDED_PIXELS_PER_LINE: u16 = 256;
 pub const HDL_HC_LEAD_PIXELS: usize = 0;
 
 /// Raw `C2 | C3` wait window (Smith chapter 18, p.192).
-/// The Sinclair wrappers evaluate the upcoming control phase, one pixel
-/// ahead of the fetch phase: this reproduces SpecIde's 3..14 delay mask.
+/// The Sinclair wrappers use the count that belongs to the coming clock
+/// edge, one pixel ahead of the fetch phase.
 /// Do not rotate the raw counter to make an instruction-level timestamp fit.
 pub const DELAY_TABLE_48K: [bool; 16] = clkwait_from_counter_bits();
 
@@ -596,35 +583,9 @@ const fn clkwait_from_counter_bits() -> [bool; 16] {
 /// Eleven contiguous asserted half-cycles from pixel 4, free over
 /// pixels 15 and 0–3.
 ///
-/// **This mask is measured, not derived.** Unlike `DELAY_TABLE_48K`,
-/// which `clkwait_from_counter_bits` builds from `C3 + C2` and a stated
-/// counter relationship, no primary description of the Amstrad gate
-/// array's clock-withholding window is in hand. What fixes it here is
-/// `machine-sinclair-zx-spectrum-plus2a`'s arrival-resolved differential
-/// against FUSE: sweeping run length 2–14 against every one of the
-/// sixteen start positions puts a single sharp minimum at length 11,
-/// start 4 — **5,166 of 375,407** samples disagreeing, against
-/// 85,962–92,489 at every adjacent start and 88,485 at length 10.
-/// A seventeen-fold gap to its neighbours is what makes it a
-/// measurement rather than a fit.
-///
-/// The previous literal asserted three half-cycles and scored 149,185 of
-/// 442,666. It undercharged everywhere — a single-M-cycle instruction
-/// was never contended at any arrival T-state, `NOP` costing 4.00
-/// against FUSE's mean 9.00.
-///
-/// Note what this mask is *not*. FUSE contends the +3 with
-/// `contention_pattern_76543210` (`{5,4,3,2,1,0,7,6}` read at offset 4,
-/// so `1,0,7,6,5,4,3,2`), which spends seven of every eight T-states
-/// contended and one free. Reproducing that ratio directly — fourteen
-/// asserted half-cycles of sixteen — overcharges by roughly double,
-/// `NOP` reaching 14.67 against a wanted 7.44, and scores 45,707. The
-/// gate array's window does not map onto FUSE's per-T-state table by a
-/// simple count, and `cpu_divisor` 5 puts 2.5 pixels in a T-state, so
-/// this table's domain and FUSE's are not the same grid. Deriving the
-/// window from the hardware remains open; see #856 for why fitting to a
-/// frame *maximum* rather than an arrival-resolved differential is the
-/// trap here.
+/// **No chip uses this mask, and it has no hardware source.** It was fitted
+/// to another emulator's timing, and stays only because it was published. The
+/// 40077's own crate works its `/WAIT` out from Amstrad's manual instead.
 pub const DELAY_TABLE_PLUS2A: [bool; 16] = [
     false, false, false, false, true, true, true, true, true, true, true, true, true, true, true,
     false,
@@ -670,19 +631,27 @@ pub const SNOW_ROW: u8 = 1;
 /// row, so the even column repeats the odd one.
 pub const SNOW_DUPLICATE: u8 = 2;
 
-/// Fetch phase at which a beginning refresh snows the first pair (fetches at
-/// 8 and 10), and the one at which it duplicates into the second (12 and 14).
-/// A refresh begins on an odd phase, one tick before SpecIde's 4 and 8, the
-/// same offset the 6C001E applies to contention. Real 48Ks snow only in odd
-/// columns and duplicate into even ones (Weiv and others, "Exact emulation of
-/// the Snow effect", Spectrum Computing forum, 2022–23).
-const SNOW_ROW_PHASE: usize = 3;
-const SNOW_DUPLICATE_PHASE: usize = 7;
+/// Tick of the 16-tick fetch cycle, counted so that fetches fall at 8, 10,
+/// 12 and 14, on which a refresh must begin to cause [`SNOW_ROW`].
+/// No hardware source has been found for this number.
+const SNOW_ROW_START: usize = 3;
+/// The same for [`SNOW_DUPLICATE`]; again no hardware source has been found.
+const SNOW_DUPLICATE_START: usize = 7;
 
-/// Spectron/FUSE floating-bus model byte at frame T-state `frame_tstate`
-/// (FUSE convention). Idle (`0xFF`) outside the four fetch slots of each
-/// 8-T group and outside the 192-line display; bitmap/attr otherwise.
-/// This is an instruction-level reference helper, not live pin timing.
+/// The byte a CPU read sees on the data bus when nothing but the ULA's video
+/// fetch drives it, at T-state `frame_tstate` of the frame.
+///
+/// `float_start` is the T-state at which the first display byte is on the
+/// bus. Smith does not give it, so each machine supplies its own.
+///
+/// A fetch cycle lasts 16 pixels, or 8 T-states, and reads two byte pairs:
+/// bitmap, attribute, bitmap, attribute (Smith, ch. 13, pp. 125-126). All
+/// four reads fall in the half with `C3` high (ch. 14, pp. 132-133), one per
+/// T-state. In the other half, and outside the display, the result is `0xFF`.
+///
+/// # Panics
+///
+/// Panics if `tstates_per_line` is zero and the display has started.
 #[must_use]
 pub fn floating_bus_byte(
     frame_tstate: u32,
@@ -690,35 +659,29 @@ pub fn floating_bus_byte(
     tstates_per_line: u32,
     memory: &dyn MemoryBus,
 ) -> u8 {
-    // `float_start` is the T-state of the *first* data byte, not the last
-    // idle one — FUSE returns `display_line_start[0]` at 14338 itself.
-    // Treating it as exclusive put every slot one T-state late across the
-    // whole frame; see `fuse_floating_bus_differential`.
-    if frame_tstate < float_start {
-        return 0xFF;
-    }
-    let rel = frame_tstate - float_start;
-    let line = rel / tstates_per_line;
-    if line >= 192 {
-        return 0xFF;
-    }
-    let col = rel % tstates_per_line;
-    if col >= 128 {
-        return 0xFF;
-    }
-    let goff = (col & 0x07) as u16;
-    if goff >= 4 {
-        return 0xFF;
-    }
-    let group = (col / 8) as u16;
-    let cc = 2 * group + (goff >> 1);
-    let y = line as u16;
-    let addr = if goff & 0x01 == 0 {
-        0x4000 | UlaEngine::compute_data_addr(y).wrapping_add(cc)
-    } else {
-        0x4000 | UlaEngine::compute_attr_addr(y).wrapping_add(cc)
+    const UNDRIVEN: u8 = 0xFF;
+
+    let Some(elapsed) = frame_tstate.checked_sub(float_start) else {
+        return UNDRIVEN;
     };
-    memory.read_screen(addr)
+    let line = elapsed / tstates_per_line;
+    let along_line = elapsed % tstates_per_line;
+    if line >= 192 || along_line >= 128 {
+        return UNDRIVEN;
+    }
+
+    // Both values fit: `line` is below 192 and `along_line` below 128.
+    let scan = line as u16;
+    let first_column = (along_line / 8) as u16 * 2;
+    let bitmap = 0x4000 + UlaEngine::compute_data_addr(scan) + first_column;
+    let attribute = 0x4000 + UlaEngine::compute_attr_addr(scan) + first_column;
+    match along_line % 8 {
+        0 => memory.read_screen(bitmap),
+        1 => memory.read_screen(attribute),
+        2 => memory.read_screen(bitmap + 1),
+        3 => memory.read_screen(attribute + 1),
+        _ => UNDRIVEN,
+    }
 }
 
 impl UlaEngine {
@@ -875,26 +838,17 @@ impl UlaEngine {
         let p = self.pixel as usize;
         let phase = p & 0x0F;
 
-        // === Checkpoint events ===
-        match self.pixel {
-            0 => {
-                self.border_active = self.scan >= 192;
-            }
-            x if x == cfg.fetch_start => {
-                self.video = self.scan < 192;
-                if self.video {
-                    self.data_addr = Self::compute_data_addr(self.scan);
-                    self.attr_addr = Self::compute_attr_addr(self.scan);
-                }
-                self.border_active = !self.video;
-            }
-            256 => {
-                self.border_active = true;
-            }
-            x if x == cfg.fetch_end => {
-                self.video = false;
-            }
-            _ => {}
+        // `Border` is low on lines 0-191 while the counter is 0-255 (Smith,
+        // ch. 11, p. 100). It enables the video strobes, which wait for `C3`
+        // (ch. 14, p. 132), so on the Sinclair ULAs fetching starts at 8.
+        // No hardware source has been found for the start of 4 used by the
+        // other configurations.
+        let display_line = self.scan < 192;
+        self.border_active = !(display_line && self.pixel < 256);
+        self.video = display_line && (cfg.fetch_start..cfg.fetch_end).contains(&self.pixel);
+        if display_line && self.pixel == cfg.fetch_start {
+            self.data_addr = Self::compute_data_addr(self.scan);
+            self.attr_addr = Self::compute_attr_addr(self.scan);
         }
 
         // Sinclair: the first pair is fetched at 8/10 and consumed by
@@ -932,31 +886,25 @@ impl UlaEngine {
         }
 
         // === Snow ===
-        // Only a refresh that begins just before a pair's row is latched
-        // corrupts it, and then the whole pair, so snow is decided here
-        // and held, not taken from each tick's refresh.
-        let armed = snow.is_some();
-        let begins = armed && !self.snow_was_armed;
-        self.snow_was_armed = armed;
-        if self.video {
-            let fetch_phase = (phase + 8 - usize::from(cfg.fetch_start)) & 0x0f;
-            match fetch_phase {
-                SNOW_ROW_PHASE if begins => {
-                    self.snow_mode = SNOW_ROW;
-                    self.snow_row = snow.map_or(0, |r| (r & 0x7F) as u8);
-                }
-                SNOW_DUPLICATE_PHASE if begins => {
-                    self.snow_mode = SNOW_DUPLICATE;
-                    self.snow_row = (self.data_addr & 0x7E) as u8;
-                }
-                12 if self.snow_mode == SNOW_ROW => self.snow_mode = 0,
-                0 => self.snow_mode = 0,
-                _ => {}
-            }
-        } else {
+        // From here on `snow` is the row that corrupts this tick's fetch.
+        let refresh_begins = snow.filter(|_| !self.snow_was_armed);
+        self.snow_was_armed = snow.is_some();
+        let cycle_tick = (phase + 8 - usize::from(cfg.fetch_start)) & 0x0F;
+        // An effect ends with the pair it corrupts, and never outlives the
+        // fetch cycle or the fetch window.
+        let first_pair_done = self.snow_mode == SNOW_ROW && cycle_tick >= 12;
+        if !self.video || cycle_tick == 0 || first_pair_done {
             self.snow_mode = 0;
         }
-        let snow = (self.snow_mode != 0).then_some(u16::from(self.snow_row));
+        if let Some(refresh) = refresh_begins.filter(|_| self.video) {
+            self.begin_snow(cycle_tick, refresh);
+        }
+        let corrupted = match self.snow_mode {
+            SNOW_ROW => (8..12).contains(&cycle_tick),
+            SNOW_DUPLICATE => cycle_tick >= 12,
+            _ => false,
+        };
+        let snow = corrupted.then_some(u16::from(self.snow_row));
 
         // === Video fetch ===
         if self.video {
@@ -1138,13 +1086,36 @@ impl UlaEngine {
         }
     }
 
+    /// Start the effect, if any, of a refresh in the ULA's 16K that begins on
+    /// `cycle_tick` of a fetch cycle.
+    ///
+    /// The refresh makes the ULA produce a CPU `/RAS` during the video fetch.
+    /// Smith (ch. 23, pp. 247-248) gives two results, both of which read video
+    /// bytes from the wrong DRAM row. Which pair each one spoils, and with
+    /// which row, is inferred from that and not stated there:
+    ///
+    /// - `/RAS` falls before the ULA has put its row address on the bus. The
+    ///   first pair then uses the refresh's row: [`SNOW_ROW`].
+    /// - `/RAS` stays low across both page-mode reads. The second pair's row
+    ///   is never latched, so it uses the first pair's: [`SNOW_DUPLICATE`].
+    fn begin_snow(&mut self, cycle_tick: usize, refresh: u16) {
+        let (mode, row_source) = match cycle_tick {
+            SNOW_ROW_START => (SNOW_ROW, refresh),
+            // `data_addr` is still the first pair's bitmap address here.
+            SNOW_DUPLICATE_START => (SNOW_DUPLICATE, self.data_addr),
+            _ => return,
+        };
+        self.snow_mode = mode;
+        self.snow_row = (row_source & 0x007F) as u8;
+    }
+
+    /// Set INT from the counters. On the 48K it is low for the first 64
+    /// pixels, or 32 T-states, of line 248, and nothing latches it (Smith,
+    /// ch. 21, p. 226; `VSync` is from ch. 11, p. 102). The other machines'
+    /// positions come from their configurations, not from Smith.
     fn update_interrupt(&mut self, cfg: &UlaConfig) {
         if self.scan == cfg.int_scan {
-            if self.pixel == cfg.int_start_pixel {
-                self.int_active = true;
-            } else if self.pixel == cfg.int_end_pixel {
-                self.int_active = false;
-            }
+            self.int_active = (cfg.int_start_pixel..cfg.int_end_pixel).contains(&self.pixel);
         }
     }
 
@@ -1184,7 +1155,7 @@ impl UlaEngine {
     /// sketched. `track_z80_clock` runs after the decision and is handed the
     /// pins the decision was made on; a counter updated there names the
     /// half-cycle that has just been decided, so a gate reading it would be
-    /// one falling edge behind and would charge FUSE's offset 1 at offset 2.
+    /// one falling edge behind.
     /// This runs first and names the half-cycle being decided now.
     ///
     /// A stalled CPU has not moved, so neither has its M-cycle: `cpu_clock`
@@ -1219,6 +1190,8 @@ impl UlaEngine {
     /// and `IORQ` is asserted" — `a[0] | iorq_n` in the HDL, inverted.
     pub fn track_z80_clock(&mut self, cpu_iorq: bool, cpu_mreq: bool, ula_io: bool) {
         if self.cpu_clock {
+            // The strobes as they were on the last half-cycle the CPU ran.
+            // Nothing reads `z80_iorq_prev2`; saved states contain it.
             self.z80_iorq_prev2 = self.z80_iorq_prev;
             self.z80_iorq_prev = cpu_iorq;
             self.z80_mreq_prev = cpu_mreq;
@@ -1252,19 +1225,16 @@ impl UlaEngine {
 
     /// Read port 0xFE (keyboard + EAR).
     pub fn read_fe(&self, port: u16, keyboard: &[u8; 8]) -> u8 {
-        let mut result = 0xBF;
-        let high = (port >> 8) as u8;
-        let mut keys = 0x1F;
-        for (row, row_state) in keyboard.iter().enumerate().take(8) {
-            if high & (1 << row) == 0 {
-                keys &= *row_state;
-            }
-        }
-        result = (result & 0xE0) | (keys & 0x1F);
-        // EAR bit high. Each ULA wrapper sets its own idle level over
-        // this; only the Timex SCLD keeps it.
-        result |= 0x40;
-        result
+        // A low address line A8-A15 selects its half-row, several at once if
+        // several are low, and a pressed key pulls its column low (Smith,
+        // ch. 19, pp. 210-212). Bits 5 and 7 have no input (table 19-2,
+        // p. 216). Bit 6 is EAR, which each chip's own package fills in.
+        let columns = keyboard
+            .iter()
+            .enumerate()
+            .filter(|&(row, _)| port & (0x0100 << row) == 0)
+            .fold(0x1F, |columns, (_, keys)| columns & keys);
+        0xE0 | columns
     }
 }
 
@@ -1412,75 +1382,190 @@ mod tests {
         }
     }
 
-    /// The four bytes one 16-pixel fetch cycle reads (pair 1's bitmap and
-    /// attribute, then pair 2's), with a refresh to `$7A99` (row `$19`)
-    /// beginning at fetch phase `begins` and lasting two T-states, or
-    /// already under way when the cycle starts if `begins` is `None`.
-    /// Pair 1 is meant to read `$4142`/`$5942`, pair 2 `$4143`/`$5943`.
-    fn fetch_cycle_with_refresh(begins: Option<usize>) -> [u8; 4] {
-        let mem = AddrLowMemory;
-        let mut fb = vec![0u8; SCREEN_WIDTH * SCREEN_HEIGHT];
+    /// Runs display line 32 with a refresh of `$4055` on the ticks that start
+    /// with the counter in `refresh`. Returns the low address bytes read by
+    /// the fetch cycles at pixels 16 and 32, bitmap and attribute in turn.
+    ///
+    /// Line 32's bitmap starts at `$4080` and its attributes at `$5880`, so
+    /// clean reads are `$82 $82 $83 $83`, then `$84 $84 $85 $85`. The refresh
+    /// row, `$55`, gives `$D5` because A7 is still the ULA's own.
+    fn fetches_with_refresh(refresh: std::ops::Range<u16>) -> [[u8; 4]; 2] {
         let mut e = UlaEngine::new(&CONFIG_48K);
-        // Pixel 16 is phase 0 and not `fetch_start`, so the fetch
-        // addresses stay as set here.
-        e.video = true;
-        e.scan = 100;
-        e.pixel = 16;
-        e.data_addr = 0x0142;
-        e.attr_addr = 0x1942;
-        e.scld_mode = 0;
-        e.snow_was_armed = begins.is_none();
-        let mut read = [0u8; 4];
-        for phase in 0..16 {
-            let armed = match begins {
-                Some(b) => (b..b + 4).contains(&phase),
-                None => phase < 4,
-            };
-            e.tick_rendering(&mem, &mut fb, armed.then_some(0x7A99));
-            if let Some(i) = [8, 10, 12, 14].iter().position(|&f| f == phase) {
-                read[i] = e.bus_data;
-            }
+        let mut fb = vec![0u8; SCREEN_WIDTH * SCREEN_HEIGHT];
+        e.scan = 32;
+        let mut read = [0; 48];
+        for pixel in 0..48u16 {
+            let snow = refresh.contains(&pixel).then_some(0x4055);
+            e.tick_rendering(&AddrLowMemory, &mut fb, snow);
+            read[usize::from(pixel)] = e.bus_data;
         }
-        read
+        [16, 32].map(|start| [8, 10, 12, 14].map(|tick| read[start + tick]))
     }
 
-    /// Smith pp. 246–248: the collision corrupts the fetch's DRAM row
-    /// (A0–A6) and leaves its column. A refresh that begins just before
-    /// pair 1's row is latched gives that pair, bitmap and attribute, the
-    /// refresh's row; pair 2 reads cleanly. So snow lands in odd columns.
+    const CLEAN: [u8; 4] = [0x82, 0x82, 0x83, 0x83];
+    const CLEAN_NEXT: [u8; 4] = [0x84, 0x84, 0x85, 0x85];
+
     #[test]
-    fn a_refresh_beginning_at_phase_3_snows_the_first_pair_with_its_row() {
-        assert_eq!(
-            fetch_cycle_with_refresh(None),
-            [0x42, 0x42, 0x43, 0x43],
-            "no refresh begins: clean"
-        );
-        assert_eq!(
-            fetch_cycle_with_refresh(Some(3)),
-            [0x19, 0x19, 0x43, 0x43],
-            "pair 1 reads row $19 in its own column; pair 2 is clean"
-        );
+    fn a_refresh_beginning_at_tick_3_puts_its_row_in_the_first_pair_only() {
+        let snowed = [[0xD5, 0xD5, 0x83, 0x83], CLEAN_NEXT];
+        assert_eq!(fetches_with_refresh(19..20), snowed);
+        assert_eq!(fetches_with_refresh(19..23), snowed, "later ticks add none");
     }
 
-    /// A refresh beginning as pair 1's row is latched leaves pair 1 alone
-    /// and makes pair 2 reuse pair 1's row, so the even column repeats the
-    /// odd one.
     #[test]
-    fn a_refresh_beginning_at_phase_7_duplicates_the_first_pair_into_the_second() {
-        assert_eq!(fetch_cycle_with_refresh(Some(7)), [0x42, 0x42, 0x42, 0x42]);
+    fn a_refresh_beginning_at_tick_7_repeats_the_first_pairs_row() {
+        let snowed = [[0x82, 0x82, 0x82, 0x82], CLEAN_NEXT];
+        assert_eq!(fetches_with_refresh(23..24), snowed);
+        assert_eq!(fetches_with_refresh(23..27), snowed, "later ticks add none");
     }
 
-    /// Refreshes begin on odd phases. Beginning anywhere else, or already
-    /// under way, they don't corrupt a fetch, however much they overlap it.
     #[test]
-    fn a_refresh_beginning_elsewhere_snows_nothing() {
-        for begins in [1, 5, 9, 11, 13] {
+    fn a_refresh_beginning_on_any_other_tick_does_nothing() {
+        for tick in (0..16).filter(|tick| ![3, 7].contains(tick)) {
+            let start = 16 + tick;
             assert_eq!(
-                fetch_cycle_with_refresh(Some(begins)),
-                [0x42, 0x42, 0x43, 0x43],
-                "refresh beginning at phase {begins}"
+                fetches_with_refresh(start..start + 4),
+                [CLEAN, CLEAN_NEXT],
+                "tick {tick}"
             );
         }
+    }
+
+    #[test]
+    fn a_refresh_already_under_way_when_the_cycle_starts_does_nothing() {
+        assert_eq!(fetches_with_refresh(14..24), [CLEAN, CLEAN_NEXT]);
+        // This one began before the fetch window opened at pixel 8.
+        assert_eq!(fetches_with_refresh(5..24), [CLEAN, CLEAN_NEXT]);
+    }
+
+    /// `snow_mode` after each tick from `start`, with a one-tick refresh on
+    /// the first, running up to and including pixel `end`.
+    fn snow_modes(e: &mut UlaEngine, start: u16, end: u16) -> Vec<u8> {
+        let mut fb = vec![0u8; SCREEN_WIDTH * SCREEN_HEIGHT];
+        while e.pixel < start {
+            e.tick_rendering(&AddrLowMemory, &mut fb, None);
+        }
+        (start..=end)
+            .map(|pixel| {
+                let snow = (pixel == start).then_some(0x40FF);
+                e.tick_rendering(&AddrLowMemory, &mut fb, snow);
+                e.snow_mode
+            })
+            .collect()
+    }
+
+    #[test]
+    fn snow_state_lasts_only_while_its_effect_is_pending() {
+        // Set at tick 3 and cleared at tick 12.
+        let mut e = UlaEngine::new(&CONFIG_48K);
+        let mut expected = vec![SNOW_ROW; 9];
+        expected.push(0);
+        assert_eq!(snow_modes(&mut e, 19, 28), expected);
+        assert_eq!(e.snow_row, 0x7F, "seven bits of the refresh address");
+
+        // Set at tick 7 and cleared at tick 0 of the next cycle.
+        let mut e = UlaEngine::new(&CONFIG_48K);
+        let mut expected = vec![SNOW_DUPLICATE; 9];
+        expected.push(0);
+        assert_eq!(snow_modes(&mut e, 23, 32), expected);
+        assert_eq!(e.snow_row, 0x02, "column 2, the first pair's first");
+    }
+
+    #[test]
+    fn no_snow_begins_or_continues_outside_the_fetch_window() {
+        // Pixels 3 and 7 precede the window, which opens at 8.
+        for start in [3, 7] {
+            let mut e = UlaEngine::new(&CONFIG_48K);
+            assert_eq!(
+                snow_modes(&mut e, start, 15),
+                vec![0; 16 - usize::from(start)]
+            );
+        }
+        // The window closes at 264, partway through a cycle.
+        let mut e = UlaEngine::new(&CONFIG_48K);
+        assert_eq!(snow_modes(&mut e, 263, 264), [SNOW_DUPLICATE, 0]);
+        // Line 192 is border.
+        let mut e = UlaEngine::new(&CONFIG_48K);
+        e.scan = 192;
+        assert_eq!(snow_modes(&mut e, 19, 20), [0, 0]);
+    }
+
+    #[test]
+    fn the_previous_refresh_level_is_tracked_outside_the_fetch_window() {
+        let mut e = UlaEngine::new(&CONFIG_48K);
+        let mut fb = vec![0u8; SCREEN_WIDTH * SCREEN_HEIGHT];
+        e.scan = 200;
+        e.tick_rendering(&ZeroMemory, &mut fb, Some(0x4000));
+        assert!(e.snow_was_armed);
+        e.tick_rendering(&ZeroMemory, &mut fb, None);
+        assert!(!e.snow_was_armed);
+    }
+
+    /// Ticks a whole line and checks both flags on every tick.
+    #[test]
+    fn video_and_border_flags_follow_the_counters() {
+        let mut fb = vec![0u8; SCREEN_WIDTH * SCREEN_HEIGHT];
+        for (config, fetching) in [(&CONFIG_48K, 8..264), (&CONFIG_PLUS2A, 4..260)] {
+            for (scan, display) in [(0, true), (191, true), (192, false), (300, false)] {
+                let mut e = UlaEngine::new(config);
+                e.scan = scan;
+                for pixel in 0..config.pixels_per_line {
+                    e.tick_rendering(&ZeroMemory, &mut fb, None);
+                    let video = display && fetching.contains(&pixel);
+                    let border = !display || pixel > 255;
+                    assert_eq!(
+                        (e.video, e.border_active),
+                        (video, border),
+                        "{scan}:{pixel}"
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn fetch_addresses_load_only_on_the_tick_fetching_starts() {
+        let mut fb = vec![0u8; SCREEN_WIDTH * SCREEN_HEIGHT];
+        let mut e = UlaEngine::new(&CONFIG_48K);
+        e.scan = 191;
+        (e.data_addr, e.attr_addr) = (0x0123, 0x0456);
+        for _ in 0..8 {
+            e.tick_rendering(&ZeroMemory, &mut fb, None);
+        }
+        assert_eq!((e.data_addr, e.attr_addr), (0x0123, 0x0456));
+        // Line 191 starts at $57E0 and $5AE0. The bitmap fetch on this same
+        // tick has already moved its address on by one.
+        e.tick_rendering(&ZeroMemory, &mut fb, None);
+        assert_eq!((e.data_addr, e.attr_addr), (0x17E1, 0x1AE0));
+        // The border line that follows leaves them after 32 of each.
+        while e.scan != 193 {
+            e.tick_rendering(&ZeroMemory, &mut fb, None);
+        }
+        assert_eq!((e.data_addr, e.attr_addr), (0x1800, 0x1B00));
+    }
+
+    #[test]
+    fn int_is_left_alone_on_other_lines() {
+        let mut fb = vec![0u8; SCREEN_WIDTH * SCREEN_HEIGHT];
+        for level in [false, true] {
+            let mut e = UlaEngine::new(&CONFIG_48K);
+            e.scan = 249;
+            e.int_active = level;
+            for _ in 0..448 {
+                e.tick_rendering(&ZeroMemory, &mut fb, None);
+                assert_eq!(e.int_active, level);
+            }
+        }
+    }
+
+    #[test]
+    fn read_fe_reads_all_ones_with_no_row_selected() {
+        let e = UlaEngine::new(&CONFIG_48K);
+        assert_eq!(e.read_fe(0xFFFE, &[0; 8]), 0xFF);
+        // Every key of row 7 only, selected by A15.
+        let keys = [0x1F, 0x1F, 0x1F, 0x1F, 0x1F, 0x1F, 0x1F, 0];
+        assert_eq!(e.read_fe(0x7FFE, &keys), 0xE0);
+        assert_eq!(e.read_fe(0x80FE, &keys), 0xFF);
     }
 
     #[test]
@@ -1489,9 +1574,6 @@ mod tests {
         assert_eq!(snowed_fetch_address(0x5943, 0x40FF), 0x597F);
     }
 
-    /// `floating_bus_byte` reproduces the Spectron/FUSE model: idle
-    /// (`0xFF`) outside the four data slots of each 8-T group and outside
-    /// the 192-line display; bitmap / attribute at the data slots.
     /// Column-encoded screen so each fetched byte reveals its column.
     struct ColumnMemory;
     impl MemoryBus for ColumnMemory {
@@ -1508,138 +1590,97 @@ mod tests {
         }
     }
 
-    #[test]
-    fn floating_bus_byte_matches_the_spectron_model() {
-        let mem = ColumnMemory;
-        const FS: u32 = 14_338; // 48K FloatingBusStartTicks
-        let b = |t: u32| floating_bus_byte(t, FS, 224, &mem);
+    // Start T-state and line length. No hardware source has been found for
+    // the start T-states.
+    const FLOAT_48K: (u32, u32) = (14338, 224);
+    const FLOAT_128K: (u32, u32) = (14364, 228);
 
-        // `float_start` is the T-state of the *first data byte*, not the
-        // last idle one. This test previously indexed from `FS + 1`, which
-        // encoded the one-T-state lag corrected on 2026-08-10 — see
-        // `fuse_floating_bus_differential`, which checks the whole frame
-        // against FUSE's `spectrum_unattached_port` rather than four slots.
-        //
-        // First 8-T group of display line 0: bitmap col0, attr col0,
-        // bitmap col1, attr col1, then four idle slots.
-        assert_eq!(b(FS), 0x00, "rel 0 → bitmap column 0");
-        assert_eq!(b(FS + 1), 0x80, "rel 1 → attribute column 0");
-        assert_eq!(b(FS + 2), 0x01, "rel 2 → bitmap column 1");
-        assert_eq!(b(FS + 3), 0x81, "rel 3 → attribute column 1");
-        for rel in 4..8 {
-            assert_eq!(b(FS + rel), 0xFF, "rel {rel} idle");
-        }
-        // Before the first data T-state, the right border (col >= 128), and
-        // below the 192-line display all read idle.
-        assert_eq!(b(FS - 1), 0xFF, "before float_start");
-        assert_eq!(b(FS + 128), 0xFF, "column 128 past the active region");
-        assert_eq!(b(FS + 192 * 224), 0xFF, "line 192 past the display");
+    fn floating(tstate: u32, (start, line): (u32, u32), memory: &dyn MemoryBus) -> u8 {
+        floating_bus_byte(tstate, start, line, memory)
     }
-}
 
-#[cfg(test)]
-mod fuse_floating_bus_differential {
-    use super::*;
-    use emu198x_bus_sinclair_zx_spectrum::MemoryBus;
+    /// Bitmap bytes read as their column, attributes as `$80` plus it.
+    #[test]
+    fn floating_bus_shows_two_byte_pairs_then_an_idle_half() {
+        // (first T-state of the group, its eight values)
+        let idle = 0xFF;
+        let group_0 = [0x00, 0x80, 0x01, 0x81, idle, idle, idle, idle];
+        let group_1 = [0x02, 0x82, 0x03, 0x83, idle, idle, idle, idle];
+        let group_15 = [0x1E, 0x9E, 0x1F, 0x9F, idle, idle, idle, idle];
+        for (machine, first_tstate, expected) in [
+            (FLOAT_48K, 14338, group_0),
+            (FLOAT_48K, 14346, group_1),
+            (FLOAT_48K, 14458, group_15),
+            (FLOAT_48K, 14562, group_0),  // line 1
+            (FLOAT_48K, 57122, group_0),  // line 191
+            (FLOAT_48K, 57242, group_15), // line 191
+            (FLOAT_128K, 14364, group_0),
+            (FLOAT_128K, 14372, group_1),
+            (FLOAT_128K, 14484, group_15),
+            (FLOAT_128K, 14592, group_0),  // line 1
+            (FLOAT_128K, 57912, group_0),  // line 191
+            (FLOAT_128K, 58032, group_15), // line 191
+        ] {
+            for (tstate, value) in (first_tstate..).zip(expected) {
+                assert_eq!(
+                    floating(tstate, machine, &ColumnMemory),
+                    value,
+                    "{machine:?} at {tstate}"
+                );
+            }
+        }
+    }
 
-    /// Screen memory whose byte identifies its own address, and which
-    /// never returns `0xFF` — so `0xFF` unambiguously means "idle bus"
-    /// and any other mismatch means the two models addressed different
-    /// bytes.
-    struct AddressCodedScreen;
-    impl MemoryBus for AddressCodedScreen {
+    /// The gap after line 0, and everything before and after the display.
+    #[test]
+    fn floating_bus_is_high_away_from_the_display() {
+        for (machine, undriven) in [
+            (FLOAT_48K, [0..14338, 14462..14562, 57246..69888]),
+            (FLOAT_128K, [0..14364, 14488..14592, 58036..70908]),
+        ] {
+            for tstate in undriven.into_iter().flatten() {
+                assert_eq!(
+                    floating(tstate, machine, &ZeroMemory),
+                    0xFF,
+                    "{machine:?} at {tstate}"
+                );
+            }
+        }
+    }
+
+    /// The high byte of the address, to pair with [`AddrLowMemory`].
+    struct AddrHighMemory;
+    impl MemoryBus for AddrHighMemory {
         fn read(&self, addr: u16) -> u8 {
-            (addr % 251) as u8
+            (addr >> 8) as u8
         }
         fn write(&mut self, _addr: u16, _value: u8) {}
         fn is_contended(&self, _addr: u16) -> bool {
-            true
+            false
         }
     }
 
-    /// FUSE's `spectrum_unattached_port`, transcribed.
-    ///
-    /// Constants from `libspectrum` `timings_frame_ferranti_5c_6c`
-    /// (left_border 24, horizontal_screen 128, 224 T/line, top_left_pixel
-    /// 14336) and FUSE's `machine.c`, where
-    /// `line_times[0] = top_left_pixel - 24*224 - 16 = 8944`, so the first
-    /// screen line starts at `line_times[24] = 14320`.
-    ///
-    /// This is the reference implementation, not a restatement of ours —
-    /// the point is to disagree where we are wrong.
-    fn fuse_unattached_port(t: u32, memory: &dyn MemoryBus) -> u8 {
-        const FIRST_SCREEN_LINE_T: u32 = 14_320;
-        const PER_LINE: u32 = 224;
-        const LEFT_BORDER: u32 = 24;
-        const HORIZONTAL_SCREEN: u32 = 128;
-        // `left_border - DISPLAY_BORDER_WIDTH_COLS * 4` = 24 - 16.
-        const THROUGH_LINE_ADJUST: u32 = 8;
-
-        if t < FIRST_SCREEN_LINE_T {
-            return 0xFF;
-        }
-        let line = (t - FIRST_SCREEN_LINE_T) / PER_LINE;
-        if line >= 192 {
-            return 0xFF;
-        }
-        let through_line = t - (FIRST_SCREEN_LINE_T + line * PER_LINE) + THROUGH_LINE_ADJUST;
-        if !(LEFT_BORDER..LEFT_BORDER + HORIZONTAL_SCREEN).contains(&through_line) {
-            return 0xFF;
-        }
-        let mut column = ((through_line - LEFT_BORDER) / 8) * 2;
-        let y = line as u16;
-        match through_line % 8 {
-            5 => {
-                column += 1;
-                memory.read_screen(
-                    0x4000 | UlaEngine::compute_attr_addr(y).wrapping_add(column as u16),
-                )
-            }
-            3 => memory
-                .read_screen(0x4000 | UlaEngine::compute_attr_addr(y).wrapping_add(column as u16)),
-            4 => {
-                column += 1;
-                memory.read_screen(
-                    0x4000 | UlaEngine::compute_data_addr(y).wrapping_add(column as u16),
-                )
-            }
-            2 => memory
-                .read_screen(0x4000 | UlaEngine::compute_data_addr(y).wrapping_add(column as u16)),
-            _ => 0xFF,
-        }
-    }
-
-    /// Our floating-bus model must agree with FUSE's at every T-state of
-    /// the frame.
-    ///
-    /// This compares *models* rather than outcomes, which is the point:
-    /// every floating-bus experiment routed through a test program also
-    /// routed through that program's conventions — Ramsoft's first byte
-    /// at 14347 against FUSE's 14338 is a nine-T-state gap sitting
-    /// between the emulator and the answer. A direct diff removes it, and
-    /// cannot be satisfied by tuning a constant.
     #[test]
-    fn matches_fuse_across_the_whole_frame() {
-        let mem = AddressCodedScreen;
-        let mut mismatches = Vec::new();
-        for t in 0..69_888u32 {
-            let ours = floating_bus_byte(t, 14_338, 224, &mem);
-            let theirs = fuse_unattached_port(t, &mem);
-            if ours != theirs {
-                mismatches.push((t, ours, theirs));
-            }
-        }
-        if !mismatches.is_empty() {
-            let total = mismatches.len();
-            let sample: Vec<String> = mismatches
-                .iter()
-                .take(12)
-                .map(|(t, o, f)| format!("t={t} ours={o:#04x} fuse={f:#04x}"))
-                .collect();
-            panic!(
-                "floating-bus model disagrees with FUSE at {total} of 69888 T-states\n  {}",
-                sample.join("\n  ")
-            );
+    fn floating_bus_reads_each_lines_own_addresses() {
+        for (machine, tstate, address) in [
+            (FLOAT_48K, 14338, 0x4000),
+            (FLOAT_48K, 14339, 0x5800),
+            (FLOAT_48K, 14562, 0x4100), // line 1
+            (FLOAT_48K, 14563, 0x5800),
+            (FLOAT_48K, 57244, 0x57FF), // the last two bytes of line 191
+            (FLOAT_48K, 57245, 0x5AFF),
+            (FLOAT_128K, 14364, 0x4000),
+            (FLOAT_128K, 14365, 0x5800),
+            (FLOAT_128K, 14592, 0x4100),
+            (FLOAT_128K, 14593, 0x5800),
+            (FLOAT_128K, 58034, 0x57FF),
+            (FLOAT_128K, 58035, 0x5AFF),
+        ] {
+            let read = u16::from_be_bytes([
+                floating(tstate, machine, &AddrHighMemory),
+                floating(tstate, machine, &AddrLowMemory),
+            ]);
+            assert_eq!(read, address, "{machine:?} at {tstate}");
         }
     }
 }
