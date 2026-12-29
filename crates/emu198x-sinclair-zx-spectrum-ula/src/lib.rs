@@ -389,6 +389,9 @@ pub struct UlaEngine {
     /// engine needs `set_config()` before it can render.
     #[serde(skip)]
     config: Option<&'static UlaConfig>,
+    /// Half-cycles counted but not yet drawn. See `run_ahead`.
+    #[serde(skip)]
+    owed: u32,
 }
 
 /// Saves an engine without its snow state, for chips that never snow.
@@ -480,6 +483,9 @@ struct EngineWithoutSnow {
     snow_was_armed: bool,
     #[serde(skip)]
     config: Option<&'static UlaConfig>,
+    /// Half-cycles counted but not yet drawn. See `run_ahead`.
+    #[serde(skip)]
+    owed: u32,
 }
 
 /// Video memory reads over one 16-pixel fetch cycle, indexed by the
@@ -684,6 +690,8 @@ pub fn floating_bus_byte(
     }
 }
 
+mod run_ahead;
+
 impl UlaEngine {
     /// Immutable timing configuration currently attached by the machine owner.
     ///
@@ -752,6 +760,7 @@ impl UlaEngine {
             snow_row: 0,
             snow_was_armed: false,
             config: Some(config),
+            owed: 0,
         }
     }
 
@@ -834,6 +843,33 @@ impl UlaEngine {
         framebuffer: &mut [u8],
         snow: Option<u16>,
     ) {
+        self.settle(memory, framebuffer);
+        self.draw_dot(memory, framebuffer, snow);
+        self.count_dot();
+    }
+
+    /// Advances the counters and interrupt by one half-cycle.
+    #[inline]
+    fn count_dot(&mut self) {
+        let cfg = self.config();
+        if cfg.fetch_start == 8 {
+            self.update_interrupt(cfg);
+        }
+        self.pixel += 1;
+        if self.pixel >= cfg.pixels_per_line {
+            self.pixel = 0;
+            self.scan += 1;
+            if self.scan >= cfg.lines_per_frame {
+                self.scan = 0;
+            }
+        }
+        if cfg.fetch_start != 8 {
+            self.update_interrupt(cfg);
+        }
+    }
+
+    /// Fetches and draws at the current counters, without advancing them.
+    fn draw_dot(&mut self, memory: &dyn MemoryBus, framebuffer: &mut [u8], snow: Option<u16>) {
         let cfg = self.config();
         let p = self.pixel as usize;
         let phase = p & 0x0F;
@@ -1065,24 +1101,6 @@ impl UlaEngine {
                     self.data_reg2 <<= 1;
                 }
             }
-        }
-
-        if cfg.fetch_start == 8 {
-            self.update_interrupt(cfg);
-        }
-
-        // === Advance pixel counter ===
-        self.pixel += 1;
-        if self.pixel >= cfg.pixels_per_line {
-            self.pixel = 0;
-            self.scan += 1;
-            if self.scan >= cfg.lines_per_frame {
-                self.scan = 0;
-            }
-        }
-
-        if cfg.fetch_start != 8 {
-            self.update_interrupt(cfg);
         }
     }
 
