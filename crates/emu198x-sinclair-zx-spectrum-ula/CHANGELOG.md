@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.3.7](https://github.com/emu198x/sinclair-zx-spectrum-ula/compare/emu198x-sinclair-zx-spectrum-ula-v0.3.6...emu198x-sinclair-zx-spectrum-ula-v0.3.7) - 2026-12-29
+
+### Performance
+
+- let a machine leave drawing until something could notice it
+
 ## [0.3.6](https://github.com/emu198x/sinclair-zx-spectrum-ula/compare/emu198x-sinclair-zx-spectrum-ula-v0.3.5...emu198x-sinclair-zx-spectrum-ula-v0.3.6) - 2026-12-24
 
 ### Added
