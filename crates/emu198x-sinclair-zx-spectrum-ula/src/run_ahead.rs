@@ -8,9 +8,98 @@
 
 use super::{MEM_TABLE, UlaConfig, UlaEngine, attr_flash, attr_to_indices};
 use emu198x_bus_sinclair_zx_spectrum::MemoryBus;
-use emu198x_bus_sinclair_zx_spectrum::timing::{SCREEN_HEIGHT, SCREEN_WIDTH};
+use emu198x_bus_sinclair_zx_spectrum::timing::{SCREEN_HEIGHT, SCREEN_WIDTH, SCREEN_WIDTH_HIRES};
+
+/// How far a CPU may run before the ULA could act on it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct FreeRun {
+    /// Half-cycles that leave the interrupt line as it is and stay on one
+    /// side of the edge of the contention window.
+    pub half_cycles: u32,
+    /// Whether they are inside the window, where a contended address or a
+    /// port can still hold the CPU up.
+    pub contended: bool,
+}
 
 impl UlaEngine {
+    /// The stretch ahead of the beam in which only a contended access could
+    /// hold the CPU up. `lead` is how many half-cycles before a display line
+    /// its contention starts.
+    #[must_use]
+    pub fn free_run(&self, lead: u16) -> FreeRun {
+        let cfg = self.config();
+        let line = u32::from(cfg.pixels_per_line);
+        let lines = u32::from(cfg.lines_per_frame);
+        let (pixel, scan) = (u32::from(self.pixel), u32::from(self.scan));
+        let opens = line - u32::from(lead);
+        let (to_edge, contended) = if scan < 192 && pixel < 256 {
+            (256 - pixel, true)
+        } else if scan < 191 || scan + 1 == lines {
+            if pixel < opens {
+                (opens - pixel, false)
+            } else {
+                (line - pixel + 256, true)
+            }
+        } else {
+            ((lines - scan) * line - pixel - u32::from(lead), false)
+        };
+        FreeRun {
+            half_cycles: to_edge.min(self.interrupt_holds_for()),
+            contended,
+        }
+    }
+
+    /// Half-cycles to go before the one that changes the interrupt line. For
+    /// a chip that never holds the CPU up, that is the whole of its free run.
+    #[must_use]
+    pub fn interrupt_holds_for(&self) -> u32 {
+        let cfg = self.config();
+        let line = u32::from(cfg.pixels_per_line);
+        let frame = line * u32::from(cfg.lines_per_frame);
+        // The counters at which `count_dot` will next look.
+        let ahead = u32::from(cfg.fetch_start != 8);
+        let next = (u32::from(self.scan) * line + u32::from(self.pixel) + ahead) % frame;
+        let first = u32::from(cfg.int_scan) * line;
+        let starts = first + u32::from(cfg.int_start_pixel);
+        let ends = first + u32::from(cfg.int_end_pixel);
+        match (self.int_active, (starts..ends).contains(&next)) {
+            (true, true) => ends - next,
+            (false, false) => (starts + frame - next) % frame,
+            _ => 0,
+        }
+    }
+
+    /// Lets half-cycles pass in which the CPU was not held up, leaving their
+    /// drawing owed as [`Self::count_without_drawing`] does. There must be no
+    /// more of them than [`Self::interrupt_holds_for`] allows.
+    ///
+    /// The strobes are those before the CPU's last half-cycle, which the next
+    /// contention decision looks back at. The latches kept only for
+    /// diagnosis go stale until the ULA has been ticked through the rest of
+    /// a bus cycle.
+    pub fn pass_unheld(&mut self, half_cycles: u32, cpu_mreq: bool, cpu_iorq: bool) {
+        if half_cycles == 0 {
+            return;
+        }
+        let cfg = self.config();
+        debug_assert!(half_cycles <= self.interrupt_holds_for());
+        self.owed += half_cycles;
+        let line = u32::from(cfg.pixels_per_line);
+        let mut pixel = u32::from(self.pixel) + half_cycles;
+        while pixel >= line {
+            pixel -= line;
+            self.scan += 1;
+            if self.scan >= cfg.lines_per_frame {
+                self.scan = 0;
+            }
+        }
+        self.pixel = pixel as u16;
+        self.cpu_clock = true;
+        self.z80_clock_high ^= half_cycles & 1 != 0;
+        self.z80_mreq_prev = cpu_mreq;
+        self.z80_iorq_prev = cpu_iorq;
+    }
+
     /// Advances the counters and interrupt by one half-cycle and leaves its
     /// drawing owed.
     ///
@@ -56,8 +145,8 @@ impl UlaEngine {
         self.pixel = (first % line) as u16;
 
         let plain = self.scld_mode == 0
-            && self.fb_width == SCREEN_WIDTH
-            && framebuffer.len() >= SCREEN_WIDTH * SCREEN_HEIGHT
+            && (self.fb_width == SCREEN_WIDTH || self.fb_width == SCREEN_WIDTH_HIRES)
+            && framebuffer.len() >= self.fb_width * SCREEN_HEIGHT
             && self.snow_mode == 0;
         while left > 0 {
             let drawn = if !plain {
@@ -130,9 +219,19 @@ impl UlaEngine {
         let flash = attr_flash(self.attr_reg) && self.flash_active;
         let bits = if flash { !self.data_reg } else { self.data_reg };
         let x = (i32::from(start) + cfg.fb_x_offset) as usize;
-        let row = (usize::from(self.scan) + 48) * SCREEN_WIDTH;
-        for (n, pixel) in framebuffer[row + x..row + x + 8].iter_mut().enumerate() {
-            *pixel = if bits & (0x80 >> n) != 0 { ink } else { paper };
+        // A picture wide enough for the Timex modes has two pixels to a dot.
+        let wide = if self.fb_width == SCREEN_WIDTH { 1 } else { 2 };
+        let first = (usize::from(self.scan) + 48) * self.fb_width + x * wide;
+        let cell = &mut framebuffer[first..first + 8 * wide];
+        let colour = |n: usize| if bits & (0x80 >> n) != 0 { ink } else { paper };
+        if wide == 1 {
+            for (n, pixel) in cell.iter_mut().enumerate() {
+                *pixel = colour(n);
+            }
+        } else {
+            for (n, pixel) in cell.iter_mut().enumerate() {
+                *pixel = colour(n / 2);
+            }
         }
         self.data_reg = 0;
         self.finish_run(cfg, start + 7);
@@ -178,11 +277,12 @@ impl UlaEngine {
         if !(0..SCREEN_HEIGHT as i32).contains(&y) {
             return;
         }
-        let row = y as usize * SCREEN_WIDTH;
+        let wide = if self.fb_width == SCREEN_WIDTH { 1 } else { 2 };
+        let row = y as usize * self.fb_width;
         let mut fill = |from: u16, to: u16, offset: i32| {
             if from < to {
                 let x = |p: u16| (i32::from(p) + offset).clamp(0, SCREEN_WIDTH as i32) as usize;
-                framebuffer[row + x(from)..row + x(to)].fill(self.border_aolatch);
+                framebuffer[row + x(from) * wide..row + x(to) * wide].fill(self.border_aolatch);
             }
         };
         fill(from, to.min(cfg.fb_x_hblank_start), cfg.fb_x_offset);
@@ -315,6 +415,76 @@ mod tests {
                     }
                 }
                 assert!(a == b, "config {which}, wide {wide}: pictures differ");
+            }
+        }
+    }
+
+    /// A free run ends exactly where the interrupt or the window changes, and
+    /// passing it gives the counters, interrupt and picture of ticking it.
+    #[test]
+    fn a_free_run_equals_ticking_it() {
+        let configs: [&'static UlaConfig; 5] = [
+            &CONFIG_48K,
+            &CONFIG_128K,
+            &CONFIG_PLUS2A,
+            &CONFIG_TS2068,
+            &CONFIG_PENTAGON,
+        ];
+        for (which, &cfg) in configs.iter().enumerate() {
+            for lead in 0..3 {
+                let mut rng = Rng(0xF00D + which as u64 * 3 + u64::from(lead));
+                let ram = Ram((0..65536).map(|_| rng.below(256) as u8).collect());
+                let (mut stepped, mut passed) = (UlaEngine::new(cfg), UlaEngine::new(cfg));
+                let size = SCREEN_WIDTH * SCREEN_HEIGHT;
+                let (mut a, mut b) = (vec![0; size], vec![0; size]);
+                let in_window = |e: &UlaEngine| {
+                    let before = cfg.pixels_per_line - e.pixel <= lead;
+                    let line = (e.scan + u16::from(before)) % cfg.lines_per_frame;
+                    line < 192 && (before || e.pixel < 256)
+                };
+                let (mut ended_by_interrupt, mut ended_by_window) = (0, 0);
+                for _ in 0..12_000 {
+                    let free = passed.free_run(lead);
+                    let whole = rng.below(3) != 0;
+                    let run = if whole {
+                        free.half_cycles
+                    } else {
+                        rng.below(u64::from(free.half_cycles) + 1) as u32
+                    };
+                    let interrupt = stepped.int_active;
+                    for _ in 0..run {
+                        assert_eq!(in_window(&stepped), free.contended);
+                        stepped.tick_rendering(&ram, &mut a, None);
+                        stepped.cpu_clock = true;
+                        stepped.track_z80_clock(false, true, false);
+                        assert_eq!(stepped.int_active, interrupt);
+                    }
+                    // As it is after a wait.
+                    passed.cpu_clock = run == 0;
+                    passed.pass_unheld(run, true, false);
+                    assert!(passed.cpu_clock);
+                    assert_eq!(
+                        (stepped.pixel, stepped.scan, stepped.z80_clock_high),
+                        (passed.pixel, passed.scan, passed.z80_clock_high),
+                    );
+                    let left_window = in_window(&stepped) != free.contended;
+                    // One tick more must change something after a whole run.
+                    stepped.tick_rendering(&ram, &mut a, None);
+                    passed.tick_rendering(&ram, &mut b, None);
+                    for engine in [&mut stepped, &mut passed] {
+                        engine.track_z80_clock(false, true, false);
+                    }
+                    assert_eq!(stepped.int_active, passed.int_active);
+                    if whole {
+                        let interrupted = stepped.int_active != interrupt;
+                        assert!(left_window || interrupted, "config {which}: ended early");
+                        ended_by_window += u32::from(left_window);
+                        ended_by_interrupt += u32::from(interrupted);
+                    }
+                }
+                passed.settle(&ram, &mut b);
+                assert!(a == b, "config {which}: pictures differ");
+                assert!(ended_by_window > 1_000 && ended_by_interrupt > 10);
             }
         }
     }

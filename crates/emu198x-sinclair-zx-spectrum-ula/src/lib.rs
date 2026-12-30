@@ -691,6 +691,7 @@ pub fn floating_bus_byte(
 }
 
 mod run_ahead;
+pub use run_ahead::FreeRun;
 
 impl UlaEngine {
     /// Immutable timing configuration currently attached by the machine owner.
