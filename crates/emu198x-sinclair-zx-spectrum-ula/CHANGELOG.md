@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.3.8](https://github.com/emu198x/sinclair-zx-spectrum-ula/compare/emu198x-sinclair-zx-spectrum-ula-v0.3.7...emu198x-sinclair-zx-spectrum-ula-v0.3.8) - 2026-12-30
+
+### Added
+
+- tell a machine how long the ULA leaves the CPU alone
+
 ## [0.3.7](https://github.com/emu198x/sinclair-zx-spectrum-ula/compare/emu198x-sinclair-zx-spectrum-ula-v0.3.6...emu198x-sinclair-zx-spectrum-ula-v0.3.7) - 2026-12-29
 
 ### Performance
