@@ -392,6 +392,9 @@ pub struct UlaEngine {
     /// Half-cycles counted but not yet drawn. See `run_ahead`.
     #[serde(skip)]
     owed: u32,
+    /// See [`UlaEngine::set_ulaplus`].
+    #[serde(skip)]
+    ulaplus: Option<Box<UlaPlus>>,
 }
 
 /// Saves an engine without its snow state, for chips that never snow.
@@ -486,6 +489,9 @@ struct EngineWithoutSnow {
     /// Half-cycles counted but not yet drawn. See `run_ahead`.
     #[serde(skip)]
     owed: u32,
+    /// See [`UlaEngine::set_ulaplus`].
+    #[serde(skip)]
+    ulaplus: Option<Box<UlaPlus>>,
 }
 
 /// Video memory reads over one 16-pixel fetch cycle, indexed by the
@@ -692,6 +698,8 @@ pub fn floating_bus_byte(
 
 mod run_ahead;
 pub use run_ahead::FreeRun;
+mod ulaplus;
+pub use ulaplus::{ULAPLUS_COLOUR, ULAPLUS_DATA_PORT, ULAPLUS_REGISTER_PORT, UlaPlus};
 
 impl UlaEngine {
     /// Immutable timing configuration currently attached by the machine owner.
@@ -762,6 +770,7 @@ impl UlaEngine {
             snow_was_armed: false,
             config: Some(config),
             owed: 0,
+            ulaplus: None,
         }
     }
 
@@ -1055,6 +1064,9 @@ impl UlaEngine {
                 if off + 1 < framebuffer.len() {
                     framebuffer[off] = px_even;
                     framebuffer[off + 1] = px_odd;
+                    if let Some(plus) = &mut self.ulaplus {
+                        plus.draw_plain(off, &[px_even, px_odd]);
+                    }
                 }
             } else if in_screen {
                 // Standard / hi-colour: attribute-based rendering
@@ -1075,6 +1087,15 @@ impl UlaEngine {
                     if hscale == 2 && off + 1 < framebuffer.len() {
                         framebuffer[off + 1] = pixel_idx;
                     }
+                    if let Some(plus) = &mut self.ulaplus {
+                        let wide = hscale as usize;
+                        let pixels = &[pixel_idx; 2][..wide];
+                        if hires {
+                            plus.draw_plain(off, pixels);
+                        } else {
+                            plus.draw_dots(off, pixels, wide, attr, bit << 7);
+                        }
+                    }
                 }
             } else {
                 // Border — driven by the AOLatch, not the BorderLatch.
@@ -1090,6 +1111,14 @@ impl UlaEngine {
                     framebuffer[off] = border;
                     if hscale == 2 && off + 1 < framebuffer.len() {
                         framebuffer[off + 1] = border;
+                    }
+                    if let Some(plus) = &mut self.ulaplus {
+                        let wide = hscale as usize;
+                        if hires {
+                            plus.draw_plain(off, &[border; 2][..wide]);
+                        } else {
+                            plus.draw_border(off, wide, border);
+                        }
                     }
                 }
             }

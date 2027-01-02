@@ -27,6 +27,9 @@ gates read.
 - **Snow:** the effect of a refresh colliding with a video fetch.
 - **Timex SCLD modes:** the documented screen-area, attribute and hi-res modes,
   including 64-column mode 6.
+- **ULAplus:** an optional add-on, fitted with `UlaEngine::set_ulaplus`: its
+  64-colour palette, its two registers, and the colour of every pixel as it was
+  drawn. Timex hi-res keeps the ordinary colours.
 - **Configurations:** one `UlaConfig` each for the 48K, the 128K, the grey +2,
   the +2A/+2B/+3, the Timex PAL, the TS2068 NTSC and the Pentagon.
 
