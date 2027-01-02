@@ -233,6 +233,9 @@ impl UlaEngine {
                 *pixel = colour(n / 2);
             }
         }
+        if let Some(plus) = &mut self.ulaplus {
+            plus.draw_dots(first, cell, wide, self.attr_reg, self.data_reg);
+        }
         self.data_reg = 0;
         self.finish_run(cfg, start + 7);
     }
@@ -266,7 +269,7 @@ impl UlaEngine {
         self.finish_run(cfg, end - 1);
     }
 
-    fn fill_border(&self, cfg: &UlaConfig, framebuffer: &mut [u8], from: u16, to: u16) {
+    fn fill_border(&mut self, cfg: &UlaConfig, framebuffer: &mut [u8], from: u16, to: u16) {
         let y = if self.scan < cfg.vsync_start {
             i32::from(self.scan) + 48
         } else if self.scan < cfg.vsync_end {
@@ -282,7 +285,11 @@ impl UlaEngine {
         let mut fill = |from: u16, to: u16, offset: i32| {
             if from < to {
                 let x = |p: u16| (i32::from(p) + offset).clamp(0, SCREEN_WIDTH as i32) as usize;
-                framebuffer[row + x(from) * wide..row + x(to) * wide].fill(self.border_aolatch);
+                let run = row + x(from) * wide..row + x(to) * wide;
+                framebuffer[run.clone()].fill(self.border_aolatch);
+                if let Some(plus) = &mut self.ulaplus {
+                    plus.draw_border(run.start, run.len(), self.border_aolatch);
+                }
             }
         };
         fill(from, to.min(cfg.fb_x_hblank_start), cfg.fb_x_offset);
@@ -334,7 +341,7 @@ mod tests {
     }
 
     /// Every configuration, with screen and border writes, snow, SCLD modes,
-    /// flash and frame ends landing anywhere.
+    /// flash, frame ends and ULAplus writes landing anywhere.
     #[test]
     fn owed_drawing_equals_drawing_every_half_cycle() {
         let configs: [&'static UlaConfig; 7] = [
@@ -360,6 +367,8 @@ mod tests {
                 let (mut stepped, mut owing) = (make(), make());
                 let size = stepped.fb_width * SCREEN_HEIGHT;
                 let (mut a, mut b) = (vec![0; size], vec![0; size]);
+                stepped.set_ulaplus(Some(UlaPlus::new(&a)));
+                owing.set_ulaplus(Some(UlaPlus::new(&b)));
                 let frame = u64::from(cfg.pixels_per_line) * u64::from(cfg.lines_per_frame);
                 let mut dots = 0;
                 while dots < 5 * frame {
@@ -403,6 +412,14 @@ mod tests {
                             stepped.scld_mode = mode;
                             owing.scld_mode = mode;
                         }
+                        3 => {
+                            let port = [ULAPLUS_REGISTER_PORT, ULAPLUS_DATA_PORT];
+                            let port = port[rng.below(2) as usize];
+                            let value = rng.below(256) as u8;
+                            for engine in [&mut stepped, &mut owing] {
+                                engine.ulaplus_mut().expect("fitted").write(port, value);
+                            }
+                        }
                         2 if rng.below(40) == 0 => {
                             stepped.end_frame();
                             owing.end_frame();
@@ -415,6 +432,8 @@ mod tests {
                     }
                 }
                 assert!(a == b, "config {which}, wide {wide}: pictures differ");
+                let (a, b) = (stepped.ulaplus(), owing.ulaplus());
+                assert!(a == b, "config {which}, wide {wide}: ULAplus differs");
             }
         }
     }
